@@ -192,6 +192,36 @@ def test_convert_to_v1_from_anthropic() -> None:
     assert message.content != expected_content  # check no mutation
 
 
+def test_convert_to_v1_from_anthropic_index_no_mutation() -> None:
+    """`index` is lifted onto the `non_standard` wrapper without mutating `content`.
+
+    Regression test: the `else` branch built `non_standard["value"]` from the
+    original block dict (not a copy) and then `.pop("index")`'d off of it, deleting
+    `index` from `message.content` as a side effect of reading `.content_blocks`.
+    """
+    original_block = {"type": "something_else", "foo": "bar", "index": 3}
+    message = AIMessage(
+        content=[dict(original_block)],
+        response_metadata={"model_provider": "anthropic"},
+    )
+
+    first = message.content_blocks
+    second = message.content_blocks
+
+    assert message.content == [original_block]
+    assert (
+        first
+        == second
+        == [
+            {
+                "type": "non_standard",
+                "value": {"type": "something_else", "foo": "bar"},
+                "index": 3,
+            }
+        ]
+    )
+
+
 def test_convert_to_v1_from_anthropic_chunk() -> None:
     chunks = [
         AIMessageChunk(
@@ -500,11 +530,11 @@ def test_convert_to_v1_from_anthropic_input() -> None:
         },
         {
             "type": "image",
-            "id": "<image file id>",
+            "file_id": "<image file id>",
         },
         {
             "type": "file",
-            "id": "<pdf file id>",
+            "file_id": "<pdf file id>",
         },
     ]
 
@@ -524,8 +554,46 @@ def test_convert_to_v1_from_anthropic_input_malformed_sources() -> None:
     message = HumanMessage(content)
 
     assert message.content_blocks == [
-        *[{"type": "non_standard", "value": block} for block in content[:4]],
-        *content[4:],
+        {"type": "non_standard", "value": block} for block in content
+    ]
+
+
+def test_thinking_without_model_provider() -> None:
+    content: list[str | dict[str, Any]] = [
+        {"type": "thinking", "thinking": "Let me think", "signature": "sig"},
+        {"type": "text", "text": "Answer"},
+    ]
+    expected: list[types.ContentBlock] = [
+        {
+            "type": "reasoning",
+            "reasoning": "Let me think",
+            "extras": {"signature": "sig"},
+        },
+        {"type": "text", "text": "Answer"},
+    ]
+
+    assert AIMessage(content=content).content_blocks == expected
+    assert AIMessageChunk(content=content).content_blocks == expected
+    assert (
+        AIMessage(
+            content=content, response_metadata={"model_provider": "anthropic"}
+        ).content_blocks
+        == expected
+    )
+
+
+def test_signature_only_thinking_chunk_without_model_provider() -> None:
+    chunk = AIMessageChunk(
+        content=[{"type": "thinking", "signature": "sig", "index": 0}]
+    )
+
+    assert chunk.content_blocks == [
+        {
+            "type": "reasoning",
+            "reasoning": "",
+            "index": 0,
+            "extras": {"signature": "sig"},
+        }
     ]
 
 

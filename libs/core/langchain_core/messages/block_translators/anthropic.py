@@ -56,7 +56,7 @@ def _convert_to_v1_from_anthropic_input(
             else block["value"]  # type: ignore[typeddict-item]  # this is only non-standard blocks
             for block in content
         ]
-        for block in blocks:
+        for original, block in zip(content, blocks, strict=True):
             block_type = block.get("type")
             source = block.get("source")
 
@@ -94,7 +94,7 @@ def _convert_to_v1_from_anthropic_input(
                         continue
                     file_block = {
                         "type": "file",
-                        "id": source["file_id"],
+                        "file_id": source["file_id"],
                     }
                     _populate_extras(file_block, block, {"type", "source"})
                     yield file_block
@@ -146,7 +146,7 @@ def _convert_to_v1_from_anthropic_input(
                         continue
                     image_block = {
                         "type": "image",
-                        "id": source["file_id"],
+                        "file_id": source["file_id"],
                     }
                     _populate_extras(image_block, block, {"type", "source"})
                     yield image_block
@@ -154,11 +154,13 @@ def _convert_to_v1_from_anthropic_input(
                 else:
                     yield _non_standard_block(block)
 
-            elif block_type in types.KNOWN_BLOCK_TYPES:
-                yield cast("types.ContentBlock", block)
+            elif block_type == "thinking" and isinstance(
+                block.get("thinking", ""), str
+            ):
+                yield _convert_thinking_to_v1(block)
 
             else:
-                yield _non_standard_block(block)
+                yield original
 
     return list(_iter_blocks())
 
@@ -229,6 +231,22 @@ def _convert_citation_to_v1(citation: dict[str, Any]) -> types.Annotation:
     }
 
 
+def _convert_thinking_to_v1(block: dict[str, Any]) -> types.ReasoningContentBlock:
+    reasoning_block: types.ReasoningContentBlock = {
+        "type": "reasoning",
+        "reasoning": block.get("thinking", ""),
+    }
+    if "index" in block:
+        reasoning_block["index"] = block["index"]
+    known_fields = {"type", "thinking", "index", "extras"}
+    for key, value in block.items():
+        if key not in known_fields:
+            if "extras" not in reasoning_block:
+                reasoning_block["extras"] = {}
+            reasoning_block["extras"][key] = value
+    return reasoning_block
+
+
 def _convert_to_v1_from_anthropic(message: AIMessage) -> list[types.ContentBlock]:
     """Convert Anthropic message content to v1 format."""
     content: list[str | dict[str, Any]]
@@ -256,20 +274,19 @@ def _convert_to_v1_from_anthropic(message: AIMessage) -> list[types.ContentBlock
                     text_block["index"] = block["index"]
                 yield text_block
 
-            elif block_type == "thinking":
-                reasoning_block: types.ReasoningContentBlock = {
-                    "type": "reasoning",
-                    "reasoning": block.get("thinking", ""),
+            elif block_type == "refusal":
+                refusal_block: types.RefusalContentBlock = {
+                    "type": "refusal",
+                    "refusal": block.get("refusal", ""),
                 }
+                if extras := block.get("extras"):
+                    refusal_block["extras"] = extras
                 if "index" in block:
-                    reasoning_block["index"] = block["index"]
-                known_fields = {"type", "thinking", "index", "extras"}
-                for key in block:
-                    if key not in known_fields:
-                        if "extras" not in reasoning_block:
-                            reasoning_block["extras"] = {}
-                        reasoning_block["extras"][key] = block[key]
-                yield reasoning_block
+                    refusal_block["index"] = block["index"]
+                yield refusal_block
+
+            elif block_type == "thinking":
+                yield _convert_thinking_to_v1(block)
 
             elif block_type == "tool_use":
                 if (
@@ -484,15 +501,43 @@ def _convert_to_v1_from_anthropic(message: AIMessage) -> list[types.ContentBlock
                 yield server_tool_result
 
             else:
-                new_block: types.NonStandardContentBlock = {
-                    "type": "non_standard",
-                    "value": block,
-                }
-                if "index" in new_block["value"]:
-                    new_block["index"] = new_block["value"].pop("index")
+                if "index" in block:
+                    # Copy before lifting `index` off the block: `block` is the
+                    # caller's own dict from `message.content`, and `.pop` would
+                    # otherwise mutate it in place.
+                    value = block.copy()
+                    index = value.pop("index")
+                    new_block: types.NonStandardContentBlock = {
+                        "type": "non_standard",
+                        "value": value,
+                        "index": index,
+                    }
+                else:
+                    new_block = {"type": "non_standard", "value": block}
                 yield new_block
 
-    return list(_iter_blocks())
+    blocks = list(_iter_blocks())
+    if message.response_metadata.get("stop_reason") == "refusal" and not any(
+        block["type"] == "refusal" for block in blocks
+    ):
+        blocks.append(_refusal_from_stop_details(message.response_metadata))
+    return blocks
+
+
+def _refusal_from_stop_details(
+    response_metadata: dict[str, Any],
+) -> types.RefusalContentBlock:
+    """Build a refusal block from Anthropic's response-level refusal fields."""
+    details = response_metadata.get("stop_details")
+    if not isinstance(details, dict):
+        details = {}
+    block: types.RefusalContentBlock = {
+        "type": "refusal",
+        "refusal": details.get("explanation") or "",
+    }
+    if category := details.get("category"):
+        block["extras"] = {"category": category}
+    return block
 
 
 def translate_content(message: AIMessage) -> list[types.ContentBlock]:

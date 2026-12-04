@@ -1,6 +1,6 @@
 from functools import partial
 from inspect import isclass
-from typing import Any, cast
+from typing import Any
 
 import pytest
 from pydantic import BaseModel
@@ -20,7 +20,7 @@ def _fake_runnable(
 ) -> BaseModel | dict[str, Any]:
     if isclass(schema) and issubclass(schema, BaseModel):
         return schema(name="yo", value=value)
-    params = cast("dict[str, Any]", schema)["parameters"]
+    params = schema["parameters"]
     return {k: 1 if k != "value" else value for k in params}
 
 
@@ -54,7 +54,7 @@ def test_structured_prompt_pydantic() -> None:
 
     chain = prompt | model
 
-    assert chain.invoke({"hello": "there"}) == OutputSchema(name="yo", value=42)  # type: ignore[comparison-overlap]
+    assert chain.invoke({"hello": "there"}) == OutputSchema(name="yo", value=42)
 
 
 def test_structured_prompt_dict() -> None:
@@ -76,7 +76,7 @@ def test_structured_prompt_dict() -> None:
 
     chain = prompt | model
 
-    assert chain.invoke({"hello": "there"}) == {"name": 1, "value": 42}  # type: ignore[comparison-overlap]
+    assert chain.invoke({"hello": "there"}) == {"name": 1, "value": 42}
 
     assert (
         loads(dumps(prompt), allowed_objects="core").model_dump() == prompt.model_dump()
@@ -103,7 +103,7 @@ def test_structured_prompt_kwargs() -> None:
     )
     model = FakeStructuredChatModel(responses=[])
     chain = prompt | model
-    assert chain.invoke({"hello": "there"}) == {"name": 1, "value": 7}  # type: ignore[comparison-overlap]
+    assert chain.invoke({"hello": "there"}) == {"name": 1, "value": 7}
     assert (
         loads(dumps(prompt), allowed_objects="core").model_dump() == prompt.model_dump()
     )
@@ -122,7 +122,7 @@ def test_structured_prompt_kwargs() -> None:
 
     chain = prompt | model
 
-    assert chain.invoke({"hello": "there"}) == OutputSchema(name="yo", value=7)  # type: ignore[comparison-overlap]
+    assert chain.invoke({"hello": "there"}) == OutputSchema(name="yo", value=7)
 
 
 def test_structured_prompt_template_format() -> None:

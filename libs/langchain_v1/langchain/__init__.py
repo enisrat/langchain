@@ -1,3 +1,3 @@
 """Main entrypoint into LangChain."""
 
-__version__ = "1.4.8+enisrat"
+__version__ = "1.5.2+enisrat"
