@@ -21,6 +21,7 @@ from langchain.agents.middleware.shell_tool import (
     _MARKER_LEN,
     HostExecutionPolicy,
     RedactionRule,
+    ResilientShellToolMiddleware,
     ShellSession,
     ShellToolMiddleware,
     ShellToolState,
@@ -834,3 +835,75 @@ def test_shell_tool_with_checkpointer_does_not_raise_msgpack_error(tmp_path: Pat
     tool_messages = [m for m in result["messages"] if isinstance(m, ToolMessage)]
     assert tool_messages
     assert "hi" in str(tool_messages[0].content)
+
+
+def test_resilient_restarts_dead_session_and_retries_once(tmp_path: Path) -> None:
+    """A dead session is restarted (startup commands replayed) and the command re-run."""
+    middleware = ResilientShellToolMiddleware(
+        workspace_root=tmp_path,
+        startup_commands="export RESILIENT_MARKER=1",
+        execution_policy=HostExecutionPolicy(command_timeout=5.0),
+    )
+    resources = middleware._create_resources()
+    try:
+        resources.session.stop(1.0)  # session dies behind the middleware's back
+
+        result = middleware._run_shell_tool(
+            resources, {"command": "echo healed"}, tool_call_id=None
+        )
+
+        assert isinstance(result, str)
+        assert ResilientShellToolMiddleware._RESTARTED_NOTE in result
+        assert "healed" in result
+        # Startup commands were replayed, so the env survived the restart.
+        env_check = middleware._run_shell_tool(
+            resources, {"command": "echo $RESILIENT_MARKER"}, tool_call_id=None
+        )
+        assert isinstance(env_check, str)
+        assert "1" in env_check
+    finally:
+        resources.session.stop(1.0)
+
+
+def test_resilient_runs_ensure_running_before_session_and_restart(
+    tmp_path: Path,
+) -> None:
+    """`ensure_running` heals the environment at session creation and before restarts."""
+    marker = tmp_path / "healed"
+    middleware = ResilientShellToolMiddleware(
+        workspace_root=tmp_path,
+        ensure_running=("touch", str(marker)),
+        execution_policy=HostExecutionPolicy(command_timeout=5.0),
+    )
+    resources = middleware._create_resources()
+    try:
+        assert marker.exists()  # run before the session started
+
+        marker.unlink()
+        resources.session.stop(1.0)  # session dies behind the middleware's back
+
+        result = middleware._run_shell_tool(resources, {"command": "true"}, tool_call_id=None)
+
+        assert isinstance(result, str)
+        assert ResilientShellToolMiddleware._RESTARTED_NOTE in result
+        assert marker.exists()  # run again before the restart
+    finally:
+        resources.session.stop(1.0)
+
+
+def test_resilient_restart_failure_raises_tool_exception(tmp_path: Path) -> None:
+    """If the session cannot be restarted, the model sees a `ToolException`."""
+    middleware = ResilientShellToolMiddleware(
+        workspace_root=tmp_path,
+        execution_policy=HostExecutionPolicy(command_timeout=5.0),
+    )
+    resources = middleware._create_resources()
+    try:
+        resources.session.stop(1.0)
+        # Simulate an environment that cannot heal (restart fails hard).
+        cast("Any", resources.session).restart = Mock(side_effect=OSError("boom"))
+
+        with pytest.raises(ToolException, match="boom"):
+            middleware._run_shell_tool(resources, {"command": "echo never-runs"}, tool_call_id=None)
+    finally:
+        resources.session.stop(1.0)

@@ -993,10 +993,140 @@ class ShellToolMiddleware(AgentMiddleware[ShellToolState[ResponseT], ContextT, R
         )
 
 
+class ResilientShellToolMiddleware(ShellToolMiddleware):
+    """`ShellToolMiddleware` that survives a dead persistent session.
+
+    A session can die behind the middleware's back (a stray `exit`, stdin
+    interference from executed commands, a container or VM crash). Stock
+    behavior then lets `RuntimeError("Shell session is not running.")` escape
+    the tool and error out the whole agent run. This subclass instead restarts
+    the session (startup commands replayed) and re-runs the command once —
+    the dead session is detected before any command byte is written, so the
+    re-run is safe. The tool result is prefixed with a note so the model knows
+    cwd/env were reset to the startup state.
+
+    `ensure_running` optionally names a host-side command (e.g.
+    `("podman", "start", "<container>")`) that is run before each session
+    (re)start, so a merely stopped execution environment heals itself instead
+    of failing every restart with "is not running".
+    """
+
+    _RESTARTED_NOTE = (
+        "[shell session had died and was restarted — cwd/env were reset to the "
+        "startup state; your command was re-run]\n"
+    )
+
+    def __init__(
+        self,
+        *,
+        ensure_running: Sequence[str] | None = None,
+        **kwargs: Any,
+    ) -> None:
+        """Initialize the middleware.
+
+        Args:
+            ensure_running: Host-side command run before each session (re)start,
+                e.g. `("podman", "start", "<container>")` to heal a stopped
+                container. Failures are logged, not raised.
+            **kwargs: Forwarded to `ShellToolMiddleware`.
+        """
+        self._ensure_running_cmd = tuple(ensure_running) if ensure_running else None
+        super().__init__(**kwargs)
+
+    @override
+    def _create_resources(self) -> _SessionResources:
+        # Heal the execution environment before the session starts: a stopped
+        # container at run start would otherwise fail every exec while the
+        # session stalls into its startup timeout.
+        self._ensure_running()
+        return super()._create_resources()
+
+    @overload
+    def _run_shell_tool(
+        self,
+        resources: _SessionResources,
+        payload: dict[str, Any],
+        *,
+        tool_call_id: str,
+    ) -> ToolMessage: ...
+
+    @overload
+    def _run_shell_tool(
+        self,
+        resources: _SessionResources,
+        payload: dict[str, Any],
+        *,
+        tool_call_id: None,
+    ) -> str: ...
+
+    @override
+    def _run_shell_tool(
+        self,
+        resources: _SessionResources,
+        payload: dict[str, Any],
+        *,
+        tool_call_id: str | None,
+    ) -> ToolMessage | str:
+        try:
+            return self._run_via_parent(resources, payload, tool_call_id)
+        except RuntimeError as err:
+            if "not running" not in str(err):
+                raise
+            LOGGER.warning("Shell session died (%s); restarting it and retrying once.", err)
+            try:
+                self._ensure_running()
+                resources.session.restart()
+                self._run_startup_commands(resources.session)
+            except BaseException as restart_err:
+                msg = f"Shell session died; restarting it failed: {restart_err}"
+                raise ToolException(msg) from restart_err
+            return self._prefix_note(self._run_via_parent(resources, payload, tool_call_id))
+
+    def _run_via_parent(
+        self,
+        resources: _SessionResources,
+        payload: dict[str, Any],
+        tool_call_id: str | None,
+    ) -> ToolMessage | str:
+        """Forward to the parent implementation.
+
+        Branches on `tool_call_id` so each call matches one of its overloads.
+        """
+        if tool_call_id is None:
+            return super()._run_shell_tool(resources, payload, tool_call_id=None)
+        return super()._run_shell_tool(resources, payload, tool_call_id=tool_call_id)
+
+    def _prefix_note(self, result: ToolMessage | str) -> ToolMessage | str:
+        """Prefix the restart note to the re-run command's result."""
+        if isinstance(result, ToolMessage):
+            result.content = self._RESTARTED_NOTE + str(result.content)
+            return result
+        return self._RESTARTED_NOTE + result
+
+    def _ensure_running(self) -> None:
+        """Best-effort run of the ensure-running command.
+
+        Failures here surface via the subsequent session (re)start errors.
+        """
+        if not self._ensure_running_cmd:
+            return
+        try:
+            subprocess.run(  # noqa: S603
+                self._ensure_running_cmd,
+                capture_output=True,
+                timeout=60,
+                check=False,
+                env=self._environment,
+            )
+        except (OSError, subprocess.TimeoutExpired) as err:
+            LOGGER.warning("ensure-running %s failed: %s", self._ensure_running_cmd, err)
+
+
 __all__ = [
     "CodexSandboxExecutionPolicy",
     "DockerExecutionPolicy",
     "HostExecutionPolicy",
     "RedactionRule",
+    "ResilientShellToolMiddleware",
     "ShellToolMiddleware",
 ]

@@ -16,12 +16,18 @@ from langchain.agents.middleware.model_refusal import ModelRefusalMiddleware
 from langchain.agents.middleware.model_retry import ModelRetryMiddleware
 from langchain.agents.middleware.model_router import ModelChoice, ModelRouterMiddleware
 from langchain.agents.middleware.pii import PIIDetectionError, PIIMatch, PIIMiddleware
+from langchain.agents.middleware.podman_shell import (
+    PODMAN_SHELL_TOOL_DESCRIPTION,
+    PodmanShellToolMiddleware,
+    podman_host_env,
+)
 from langchain.agents.middleware.provider_tool_search import ProviderToolSearchMiddleware
 from langchain.agents.middleware.shell_tool import (
     CodexSandboxExecutionPolicy,
     DockerExecutionPolicy,
     HostExecutionPolicy,
     RedactionRule,
+    ResilientShellToolMiddleware,
     ShellToolMiddleware,
 )
 from langchain.agents.middleware.summarization import SummarizationMiddleware, TriggerClause
@@ -54,6 +60,7 @@ from langchain.agents.middleware.types import (
 )
 
 __all__ = [
+    "PODMAN_SHELL_TOOL_DESCRIPTION",
     "AgentMiddleware",
     "AgentState",
     "AutoModeMiddleware",
@@ -82,8 +89,10 @@ __all__ = [
     "PIIDetectionError",
     "PIIMatch",
     "PIIMiddleware",
+    "PodmanShellToolMiddleware",
     "ProviderToolSearchMiddleware",
     "RedactionRule",
+    "ResilientShellToolMiddleware",
     "Runtime",
     "ShellToolMiddleware",
     "SummarizationMiddleware",
@@ -102,6 +111,7 @@ __all__ = [
     "dynamic_prompt",
     "hook_config",
     "omit_payload",
+    "podman_host_env",
     "wrap_model_call",
     "wrap_tool_call",
 ]
